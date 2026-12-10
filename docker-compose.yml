@@ -1,0 +1,76 @@
+services:
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8090}:8080"
+    environment:
+      DIRECTORY_ADDR: ":8080"
+      DIRECTORY_DATABASE_URL: "postgres://directory:directory@postgres:5432/directory?sslmode=disable"
+      DIRECTORY_ADMIN_TOKEN: "${DIRECTORY_ADMIN_TOKEN:-dev-admin-token-troque-em-producao}"
+      DIRECTORY_MASTER_KEY: "${DIRECTORY_MASTER_KEY:?defina DIRECTORY_MASTER_KEY (32 bytes em base64) no .env}"
+      DIRECTORY_BASE_URL: "${DIRECTORY_BASE_URL:-http://localhost:8090}"
+      DIRECTORY_KEYS_DIR: "/data/keys"
+      DIRECTORY_ECOSYSTEM_NAME: "${DIRECTORY_ECOSYSTEM_NAME:-OpenX Directory Simulado}"
+      DIRECTORY_REGISTER_RATE_LIMIT_PER_HOUR: "${DIRECTORY_REGISTER_RATE_LIMIT_PER_HOUR:-5}"
+      DIRECTORY_ALLOW_PRIVATE_VALIDATION_TARGETS: "${DIRECTORY_ALLOW_PRIVATE_VALIDATION_TARGETS:-false}"
+      DIRECTORY_LOGIN_RATE_LIMIT_PER_HOUR: "${DIRECTORY_LOGIN_RATE_LIMIT_PER_HOUR:-10}"
+      DIRECTORY_SESSION_TTL_HOURS: "${DIRECTORY_SESSION_TTL_HOURS:-168}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+      DIRECTORY_SMTP_HOST: "${DIRECTORY_SMTP_HOST:-}"
+      DIRECTORY_SMTP_PORT: "${DIRECTORY_SMTP_PORT:-587}"
+      DIRECTORY_SMTP_USERNAME: "${DIRECTORY_SMTP_USERNAME:-}"
+      DIRECTORY_SMTP_PASSWORD: "${DIRECTORY_SMTP_PASSWORD:-}"
+      DIRECTORY_SMTP_FROM: "${DIRECTORY_SMTP_FROM:-no-reply@directory.local}"
+      DIRECTORY_PASSWORD_RESET_RATE_LIMIT_PER_HOUR: "${DIRECTORY_PASSWORD_RESET_RATE_LIMIT_PER_HOUR:-5}"
+      DIRECTORY_EMAIL_TOKEN_TTL_HOURS: "${DIRECTORY_EMAIL_TOKEN_TTL_HOURS:-24}"
+      # Vazia por padrão — rate limiters usam memória, correto pra uma
+      # única réplica (como este compose sobe). Só configure se precisar
+      # de múltiplas réplicas atrás de um load balancer.
+      DIRECTORY_REDIS_URL: "${DIRECTORY_REDIS_URL:-}"
+      # false por padrão — vínculo de token a certificado mTLS fica
+      # opcional (gravado quando apresentado, nunca exigido). Ver README.
+      DIRECTORY_REQUIRE_MTLS_BINDING: "${DIRECTORY_REQUIRE_MTLS_BINDING:-false}"
+      # RP ID vazio por padrão — passkey/WebAuthn fica indisponível
+      # (503) até configurar. RP ID é o domínio do CONSOLE (quem roda a
+      # cerimônia no navegador), não deste serviço.
+      DIRECTORY_WEBAUTHN_RP_ID: "${DIRECTORY_WEBAUTHN_RP_ID:-}"
+      DIRECTORY_WEBAUTHN_RP_DISPLAY_NAME: "${DIRECTORY_WEBAUTHN_RP_DISPLAY_NAME:-Directory Console}"
+      DIRECTORY_WEBAUTHN_RP_ORIGIN: "${DIRECTORY_WEBAUTHN_RP_ORIGIN:-}"
+    volumes:
+      - directory_keys:/data/keys
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - directory
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: directory
+      POSTGRES_PASSWORD: directory
+      POSTGRES_DB: directory
+    ports:
+      - "${POSTGRES_PORT:-5442}:5432"
+    volumes:
+      - directory_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U directory -d directory"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      - directory
+
+volumes:
+  directory_postgres_data:
+  directory_keys:
+
+networks:
+  directory:
+    driver: bridge

@@ -1,0 +1,1 @@
+ALTER TABLE institution_authority_claims DROP COLUMN software_statement_id;

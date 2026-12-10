@@ -1,0 +1,1944 @@
+openapi: 3.0.3
+info:
+  title: Directory
+  description: >-
+    Diretório de Participantes (Open Finance/PSD2) — API pública (espelha um
+    Directory of Participants padrão de mercado) + API administrativa
+    (auto-cadastro, multiusuário, validação funcional). Ver o README do
+    projeto pra contexto arquitetural.
+  version: "1.0"
+  license:
+    name: MIT
+    url: https://github.com/inbox-ong/directory-go/blob/main/LICENSE
+servers:
+  - url: /
+    description: Relativo à instância que serve este arquivo (ver DIRECTORY_BASE_URL)
+
+tags:
+  - name: public
+    description: Sem autenticação — espelha o Directory of Participants real
+  - name: auth
+    description: Login, logout, verificação de e-mail, redefinição de senha
+  - name: admin
+    description: >-
+      Requer Bearer token — token de admin global, sessão de usuário, ou
+      credencial de serviço (ver x-auth-model abaixo)
+  - name: observability
+
+x-auth-model: >-
+  Toda rota "admin" aceita Authorization: Bearer <token>, resolvido nesta
+  ordem: (1) DIRECTORY_ADMIN_TOKEN — superadmin, acesso a qualquer
+  instituição; (2) token de sessão de usuário (POST /login ou o auto-login de
+  POST /register) — escopado à instituição do usuário, respeitando o role
+  (admin lê e escreve, viewer só lê); (3) credencial de serviço de uma
+  instituição (POST .../service-credential) — escopada, tratada como
+  admin-equivalente. Ver internal/httpapi/middleware.go no código-fonte.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /:
+    get:
+      tags: [observability]
+      summary: Healthcheck / readiness
+      description: Confere o Postgres de verdade (pool.Ping) antes de responder 200.
+      security: []
+      responses:
+        "200":
+          description: Serviço no ar e com banco alcançável
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string, example: directory-go }
+                  status: { type: string, example: ok }
+        "503":
+          description: Postgres inalcançável
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string }
+                  status: { type: string, example: unavailable }
+
+  /metrics:
+    get:
+      tags: [observability]
+      summary: Métricas Prometheus
+      description: >-
+        Exposição padrão do client_golang — sem autenticação própria
+        (controle de acesso é responsabilidade do proxy reverso; a instância
+        de referência bloqueia isto externamente no nginx).
+      security: []
+      responses:
+        "200":
+          description: Métricas no formato de texto do Prometheus
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /ca-certificate:
+    get:
+      tags: [public]
+      summary: Certificado raiz da CA (PEM)
+      description: >-
+        O que qualquer transmissor busca uma vez pra configurar
+        ssl_client_certificate (validação de mTLS dos participantes).
+      security: []
+      responses:
+        "200":
+          description: Certificado PEM
+          content:
+            application/x-pem-file:
+              schema: { type: string }
+        "404":
+          description: CA raiz ainda não foi gerada
+
+  /jwks.json:
+    get:
+      tags: [public]
+      summary: JWK Set público do Diretório
+      description: Chave pública usada pra verificar a assinatura dos software statements.
+      security: []
+      responses:
+        "200":
+          description: JWK Set (RFC 7517)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items: { type: object }
+
+  /participants:
+    get:
+      tags: [public]
+      summary: Lista de participantes ativos
+      description: >-
+        Só instituições com status Active — é o que os participantes
+        consomem pra descobrir quem existe no ecossistema.
+      security: []
+      responses:
+        "200":
+          description: Lista de participantes
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Participant" }
+
+  /organisations:
+    get:
+      tags: [public]
+      summary: Lista todas as instituições (formato achatado)
+      description: Diferente de /participants — inclui qualquer status, sem hierarquia aninhada.
+      security: []
+      responses:
+        "200":
+          description: Lista de instituições
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Organisation" }
+
+  /organisations/{organisationId}:
+    get:
+      tags: [public]
+      summary: Detalhe de uma instituição
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Instituição encontrada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organisation" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /organisations/{organisationId}/authorisationservers:
+    get:
+      tags: [public]
+      summary: Authorisation servers da instituição, com hierarquia completa
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Lista de authorisation servers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuthorisationServer" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /organisations/{organisationId}/certificates:
+    get:
+      tags: [public]
+      summary: Certificados públicos da instituição (nunca a chave privada)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Lista de certificados
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Certificate" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /organisations/{organisationId}/domain-claims:
+    get:
+      tags: [public]
+      summary: Domain claims ativos da instituição
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Lista de domain claims ativos
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DomainClaim" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /organisations/{organisationId}/authority-claims:
+    get:
+      tags: [public]
+      summary: Authority claims ativos da instituição
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Lista de authority claims ativos
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuthorityClaim" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /organisations/{organisationId}/softwarestatements:
+    get:
+      tags: [public]
+      summary: Metadados dos software statements já emitidos (nunca o JWT em si)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/organisationId"
+      responses:
+        "200":
+          description: Lista de software statements
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SoftwareStatement" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /conglomerates:
+    get:
+      tags: [public]
+      summary: Lista todos os conglomerados
+      security: []
+      responses:
+        "200":
+          description: Lista de conglomerados
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Conglomerate" }
+
+  /conglomerates/{conglomerateId}:
+    get:
+      tags: [public]
+      summary: Detalhe de um conglomerado, com as instituições associadas
+      security: []
+      parameters:
+        - name: conglomerateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Conglomerado encontrado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConglomerateDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /register:
+    post:
+      tags: [auth]
+      summary: Auto-cadastro de instituição
+      description: >-
+        Público, rate limitado por IP. Cria a instituição em status Pending
+        (nunca aparece em /participants) junto com o primeiro usuário (role
+        admin) e devolve uma sessão (auto-login). Envia um e-mail de
+        verificação — obrigatório antes de ativar (POST .../activate), não
+        antes de logar ou usar a API em geral.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organisationName, adminEmail, adminPassword]
+              properties:
+                organisationName: { type: string }
+                redirectUris: { type: array, items: { type: string } }
+                roles: { type: array, items: { type: string } }
+                adminEmail: { type: string, format: email }
+                adminPassword: { type: string, minLength: 12 }
+      responses:
+        "201":
+          description: Instituição e usuário criados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organisationId: { type: string, format: uuid }
+                  sessionToken:
+                    type: string
+                    description: Show-once — autentica chamadas seguintes.
+                  status: { type: string, example: Pending }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: E-mail já cadastrado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /login:
+    post:
+      tags: [auth]
+      summary: Login de usuário
+      description: Rate limitado por IP, separado do limite de /register.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Sessão criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionToken: { type: string }
+        "401":
+          description: >-
+            E-mail ou senha inválidos — mesma mensagem pros dois casos, pra
+            não vazar quais e-mails existem.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /superadmin/login:
+    post:
+      tags: [auth]
+      summary: Login de superadmin
+      description: >-
+        Mesmo poder irrestrito do token fixo DIRECTORY_ADMIN_TOKEN, só
+        que via e-mail+senha de verdade em vez de uma chave estática.
+        O token fixo continua funcionando lado a lado (credencial de
+        emergência/bootstrap). Namespace separado de /login pra não
+        misturar os dois modelos de sessão.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Sessão de superadmin criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionToken: { type: string }
+        "401":
+          description: >-
+            E-mail ou senha inválidos — mesma mensagem pros dois casos, pra
+            não vazar quais e-mails existem.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /superadmin/logout:
+    post:
+      tags: [auth]
+      summary: Encerra a sessão de superadmin usada nesta request
+      responses:
+        "204": { description: Sessão encerrada }
+
+  /me:
+    get:
+      tags: [auth]
+      summary: A identidade de quem está autenticado nesta sessão
+      description: >-
+        Diferente de GET /admin/me (que devolve a instituição em si), este
+        devolve quem é a pessoa logada — funciona tanto pra sessão de
+        instituição quanto pra sessão de superadmin. O token fixo de
+        bootstrap e a credencial de serviço de uma instituição não
+        representam uma pessoa, então devolvem 400.
+      responses:
+        "200":
+          description: Perfil de quem chamou
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: { type: string, enum: [institution, superadmin] }
+                  email: { type: string, format: email }
+                  role: { type: string, enum: [admin, viewer, technical_primary, technical_secondary] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /me/password:
+    post:
+      tags: [auth]
+      summary: Troca a própria senha
+      description: >-
+        Exige a senha atual (ao contrário de POST /password-reset/confirm,
+        que só exige o token de e-mail). Invalida todas as sessões do dono
+        depois — inclusive a usada nesta própria request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string }
+      responses:
+        "204": { description: "Senha trocada, todas as sessões invalidadas" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422":
+          description: >-
+            Senha atual incorreta (422, não 401 — não é uma falha de
+            autenticação do Bearer usado nesta request).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /webauthn/login/begin:
+    post:
+      tags: [auth]
+      summary: Inicia um login por passkey (WebAuthn)
+      description: >-
+        Público, mas a cerimônia em si (navigator.credentials.get) roda no
+        navegador, na página do console — RP ID configurado é o domínio do
+        console, não deste serviço (ver DIRECTORY_WEBAUTHN_RP_ID). E-mail
+        desconhecido, ou conhecido mas sem passkey cadastrado, devolvem o
+        mesmo desafio genérico sem credenciais reais — mesma defesa contra
+        enumeração de /password-reset. 503 se WebAuthn não estiver
+        configurado nesta instância.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Desafio pra o navegador chamar navigator.credentials.get
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ceremonyToken: { type: string }
+                  publicKey: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: WebAuthn não configurado nesta instância
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /webauthn/login/finish:
+    post:
+      tags: [auth]
+      summary: Conclui o login por passkey
+      description: >-
+        O corpo é o JSON cru produzido por PublicKeyCredential.toJSON() no
+        navegador (a biblioteca lê o corpo da request diretamente) —
+        ceremonyToken vem por query, não pelo corpo. Diferente de POST
+        /login, devolve também `kind` — o console não sabe de antemão se a
+        cerimônia resolveu pra uma instituição ou um superadmin.
+      security: []
+      parameters:
+        - name: ceremonyToken
+          in: query
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: Sessão criada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionToken: { type: string }
+                  kind: { type: string, enum: [institution, superadmin] }
+        "401":
+          description: Cerimônia inválida/expirada ou asserção não confere
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: WebAuthn não configurado nesta instância
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/webauthn/register/begin:
+    post:
+      tags: [admin]
+      summary: Inicia o cadastro de um passkey na própria conta já logada
+      description: >-
+        Autenticado (sessão de instituição ou de superadmin) — cadastrar um
+        passkey exige já estar logado por outro meio primeiro.
+      responses:
+        "200":
+          description: Desafio pra o navegador chamar navigator.credentials.create
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ceremonyToken: { type: string }
+                  publicKey: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503":
+          description: WebAuthn não configurado nesta instância
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/webauthn/register/finish:
+    post:
+      tags: [admin]
+      summary: Conclui o cadastro de um passkey
+      description: >-
+        Mesma observação de /webauthn/login/finish sobre o corpo cru —
+        ceremonyToken (e o nome opcional do passkey) vêm por query.
+      parameters:
+        - name: ceremonyToken
+          in: query
+          required: true
+          schema: { type: string }
+        - name: name
+          in: query
+          description: "Rótulo amigável opcional (ex.: \"MacBook — Touch ID\")"
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201":
+          description: Passkey cadastrado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebauthnCredential" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503":
+          description: WebAuthn não configurado nesta instância
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/webauthn/credentials:
+    get:
+      tags: [admin]
+      summary: Lista os próprios passkeys
+      responses:
+        "200":
+          description: Passkeys da conta logada
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WebauthnCredential" }
+
+  /admin/webauthn/credentials/{credentialId}:
+    delete:
+      tags: [admin]
+      summary: Remove um dos próprios passkeys
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "204": { description: Passkey removido }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/superadmins:
+    post:
+      tags: [admin]
+      summary: Cria mais um superadmin
+      description: >-
+        Protegido por isSuperAdmin (token fixo ou sessão de superadmin
+        já existente). O primeiro superadmin só sai do CLI de bootstrap
+        (`directory createsuperadmin`, fora da API).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "201":
+          description: Superadmin criado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer, format: int64 }
+                  email: { type: string, format: email }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /verify-email:
+    get:
+      tags: [auth]
+      summary: Confirma posse de um e-mail
+      description: >-
+        Link enviado automaticamente no auto-cadastro e em toda criação de
+        usuário adicional. Token de uso único.
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: E-mail verificado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified: { type: boolean, example: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /password-reset:
+    post:
+      tags: [auth]
+      summary: Pede redefinição de senha
+      description: >-
+        Serve tanto usuário de instituição quanto superadmin (tenta um,
+        depois o outro, pelo e-mail). Sempre devolve 202, exista ou não o
+        e-mail — evita virar uma forma de descobrir quais e-mails estão
+        cadastrados. Rate limitado por IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "202": { description: Pedido aceito (e-mail enviado se a conta existir) }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /password-reset/confirm:
+    post:
+      tags: [auth]
+      summary: Confirma redefinição de senha
+      description: >-
+        Token de uso único enviado por e-mail. Sucesso invalida todas as
+        sessões existentes do dono do token (usuário de instituição ou
+        superadmin, conforme quem pediu a redefinição).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { type: string }
+                newPassword: { type: string, minLength: 12 }
+      responses:
+        "204": { description: Senha redefinida }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /admin/audit-log:
+    get:
+      tags: [admin]
+      summary: Trilha de auditoria durável (superadmin-only)
+      description: >-
+        Toda ação de escrita relevante grava um registro aqui — sobrevive a
+        reinício de container e rotação de log, diferente da linha de log
+        equivalente. Paginado por cursor (before=<id>, não offset) pra não
+        perder/duplicar linhas se novos registros chegarem entre uma
+        página e a próxima. institution_id vira null se a instituição
+        já foi excluída depois (o organisationId fica preservado no
+        próprio registro).
+      parameters:
+        - name: institutionId
+          in: query
+          schema: { type: string, format: uuid }
+          description: Filtra por uma instituição específica (id público).
+        - name: actor
+          in: query
+          schema: { type: string }
+          description: >-
+            Filtra por igualdade exata (por exemplo "user:admin@banco.com" ou
+            "superadmin:rogerio@..."). Combinável com os demais.
+        - name: action
+          in: query
+          schema: { type: string }
+          description: >-
+            Filtra por igualdade exata (por exemplo "certificate.issued").
+            Combinável com os demais.
+        - name: before
+          in: query
+          schema: { type: integer, format: int64 }
+          description: Cursor — id do último registro da página anterior.
+      responses:
+        "200":
+          description: Página de registros, mais recentes primeiro
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer, format: int64 }
+                    actor: { type: string }
+                    action: { type: string }
+                    organisationId: { type: string, format: uuid, nullable: true }
+                    details: { type: object }
+                    createdAt: { type: string, format: date-time, nullable: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions:
+    post:
+      tags: [admin]
+      summary: Cria uma instituição diretamente (só superadmin)
+      description: >-
+        Instituições que se auto-cadastram usam POST /register. Esta rota é
+        pro operador cadastrar direto, já Active se quiser.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InstitutionRequest" }
+      responses:
+        "201":
+          description: Instituição criada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organisation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [admin]
+      summary: Lista instituições, com busca e paginação (só superadmin)
+      description: >-
+        Qualquer status (Pending/Active/Inactive/Withdrawn), diferente de
+        /participants (só Active).
+      parameters:
+        - name: q
+          in: query
+          description: Busca por organisationName ou organisationId (substring, case-insensitive)
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: perPage
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+      responses:
+        "200":
+          description: Página de instituições
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Organisation" }
+                  total: { type: integer, format: int64 }
+                  page: { type: integer }
+                  perPage: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}:
+    get:
+      tags: [admin]
+      summary: Detalhe de uma instituição (própria, ou qualquer uma se superadmin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Instituição
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organisation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [admin]
+      summary: Atualiza uma instituição (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InstitutionRequest" }
+      responses:
+        "200":
+          description: Instituição atualizada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organisation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [admin]
+      summary: Remove uma instituição (role admin) — cascade em tudo que pendura nela
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "204": { description: Removida }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/authorisation-servers:
+    post:
+      tags: [admin]
+      summary: Cria uma authorisation server pra instituição
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthorisationServerRequest" }
+      responses:
+        "201":
+          description: Criada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorisationServer" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/certificates:
+    post:
+      tags: [admin]
+      summary: Emite um certificado (mTLS) pra instituição
+      description: >-
+        Show-once — a chave privada (keyPem) só aparece nesta resposta,
+        nunca é persistida.
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                purpose:
+                  type: string
+                  enum: [transport, signing]
+                  description: Default "transport" se omitido.
+      responses:
+        "201":
+          description: Certificado emitido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serialNumber: { type: string }
+                  subjectDn: { type: string }
+                  certPem: { type: string }
+                  keyPem: { type: string, description: Show-once. }
+                  purpose: { type: string, enum: [transport, signing] }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/certificates/upload:
+    post:
+      tags: [admin]
+      summary: Registra um certificado já emitido por uma CA externa
+      description: >-
+        Fluxo de produção real — a instituição já tem sua própria PKI;
+        nenhuma chave privada é recebida ou devolvida. Serial number e
+        subject DN vêm do próprio certificado enviado.
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [certPem]
+              properties:
+                certPem: { type: string, description: PEM de um certificado X.509. }
+                purpose:
+                  type: string
+                  enum: [transport, signing]
+                  description: Default "transport" se omitido.
+      responses:
+        "201":
+          description: Certificado registrado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/certificates/{serialNumber}/revoke:
+    post:
+      tags: [admin]
+      summary: Revoga um certificado
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: serialNumber
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Certificado revogado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/institutions/{institutionId}/software-statements:
+    post:
+      tags: [admin]
+      summary: Emite um software statement (JWT, DCR/RFC 7591)
+      description: >-
+        Show-once (statement), curto de propósito (1h). Exige redirectUris e
+        roles já cadastrados na instituição.
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "201":
+          description: Software statement emitido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jti: { type: string }
+                  statement: { type: string, description: "JWT compacto, show-once." }
+                  issuedAt: { type: string, format: date-time }
+                  expiresAt: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+
+  /admin/institutions/{institutionId}/activate:
+    post:
+      tags: [admin]
+      summary: Validação funcional — ativa a instituição (Pending -> Active)
+      description: >-
+        Confirma e-mail verificado, faz uma chamada mTLS real pro
+        dcrRegistrationUri (RFC 7591) e um GET real no jwksUri. Só ativa se
+        tudo passar. Reexecutável livremente.
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Resultado das checagens (ativou ou não)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: Active }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, example: dcr }
+                        label: { type: string }
+                        passed: { type: boolean }
+                        detail: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+
+  /admin/institutions/{institutionId}/service-credential:
+    post:
+      tags: [admin]
+      summary: Gera/rotaciona a credencial de serviço da instituição
+      description: >-
+        Show-once. Pra automação (scripts, CI de quem integra) — não
+        representa uma pessoa, é tratada como admin-equivalente.
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "201":
+          description: Credencial gerada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credential: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/users:
+    post:
+      tags: [admin]
+      summary: Cria um usuário adicional pra instituição (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 12 }
+                role: { type: string, enum: [admin, viewer, technical_primary, technical_secondary], default: admin }
+      responses:
+        "201":
+          description: Usuário criado (recebe e-mail de verificação)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: E-mail já cadastrado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    get:
+      tags: [admin]
+      summary: Lista usuários da instituição
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Lista de usuários (sem hash de senha)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/institutions/{institutionId}/domain-claims:
+    post:
+      tags: [admin]
+      summary: Registra um domain claim pra instituição (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain]
+              properties:
+                domain: { type: string }
+      responses:
+        "201":
+          description: Domain claim criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DomainClaim" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: Já existe um claim ativo pra este domínio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    get:
+      tags: [admin]
+      summary: Lista todos os domain claims da instituição (ativos e revogados)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Lista de domain claims
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DomainClaim" }
+
+  /admin/institutions/{institutionId}/domain-claims/{claimId}/revoke:
+    post:
+      tags: [admin]
+      summary: Revoga um domain claim (role admin)
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: claimId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Domain claim revogado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DomainClaim" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/institutions/{institutionId}/authority-claims:
+    post:
+      tags: [admin]
+      summary: Registra um authority claim pra instituição (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [function]
+              properties:
+                function: { type: string }
+                domainClaimId:
+                  type: integer
+                  format: int64
+                  description: Opcional — precisa ser um domain claim já existente desta mesma instituição.
+                softwareStatementId:
+                  type: integer
+                  format: int64
+                  description: Opcional — precisa ser um software statement já existente desta mesma instituição.
+      responses:
+        "201":
+          description: Authority claim criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorityClaim" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [admin]
+      summary: Lista todos os authority claims da instituição (ativos e revogados)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Lista de authority claims
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuthorityClaim" }
+
+  /admin/institutions/{institutionId}/authority-claims/{claimId}/revoke:
+    post:
+      tags: [admin]
+      summary: Revoga um authority claim (role admin)
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: claimId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Authority claim revogado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorityClaim" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/institutions/{institutionId}/notification-contacts:
+    post:
+      tags: [admin]
+      summary: Cadastra um contato de notificação (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+      responses:
+        "201":
+          description: Contato criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationContact" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [admin]
+      summary: Lista os contatos de notificação da instituição
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Lista de contatos
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/NotificationContact" }
+
+  /admin/institutions/{institutionId}/notification-contacts/{contactId}:
+    delete:
+      tags: [admin]
+      summary: Remove um contato de notificação (role admin)
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: contactId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "204": { description: Removido }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/institutions/{institutionId}/webhooks:
+    post:
+      tags: [admin]
+      summary: Cria uma assinatura de webhook (role admin)
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetUrl, eventTypes]
+              properties:
+                targetUrl: { type: string, format: uri }
+                eventTypes:
+                  type: array
+                  minItems: 1
+                  items: { type: string, enum: [institution.activated, certificate.issued, certificate.revoked] }
+      responses:
+        "201":
+          description: Assinatura criada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookSubscriptionCreated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [admin]
+      summary: Lista as assinaturas de webhook da instituição
+      parameters: [{ $ref: "#/components/parameters/institutionId" }]
+      responses:
+        "200":
+          description: Lista de assinaturas (sem o segredo)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WebhookSubscription" }
+
+  /admin/institutions/{institutionId}/webhooks/{webhookId}:
+    delete:
+      tags: [admin]
+      summary: Remove uma assinatura de webhook (role admin)
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: webhookId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Removida }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/institutions/{institutionId}/users/{userId}:
+    delete:
+      tags: [admin]
+      summary: Remove um usuário (role admin)
+      description: Recusa (422) se for o último usuário admin da instituição.
+      parameters:
+        - { $ref: "#/components/parameters/institutionId" }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "204": { description: Removido }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+
+  /admin/me:
+    get:
+      tags: [admin]
+      summary: A própria instituição de quem chamou (sessão ou credencial de serviço)
+      description: >-
+        Existe porque POST /login só devolve o sessionToken, não o
+        organisationId — um cliente que loga de novo sem já saber sua
+        própria instituição usa isto pra descobrir. Não faz sentido pro
+        token global de admin.
+      responses:
+        "200":
+          description: A própria instituição
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organisation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /admin/logout:
+    post:
+      tags: [auth]
+      summary: Encerra a sessão usada nesta request
+      description: No-op silencioso se autenticado por token de admin/credencial de serviço.
+      responses:
+        "204": { description: Sessão encerrada (ou nada a encerrar) }
+
+  /admin/conglomerates:
+    post:
+      tags: [admin]
+      summary: Cria um conglomerado (superadmin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "201":
+          description: Conglomerado criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conglomerate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [admin]
+      summary: Lista todos os conglomerados (superadmin)
+      responses:
+        "200":
+          description: Lista de conglomerados
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Conglomerate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/conglomerates/{conglomerateId}:
+    get:
+      tags: [admin]
+      summary: Detalhe de um conglomerado (superadmin)
+      parameters:
+        - name: conglomerateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Conglomerado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conglomerate" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [admin]
+      summary: Renomeia um conglomerado (superadmin)
+      parameters:
+        - name: conglomerateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200":
+          description: Conglomerado atualizado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conglomerate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [admin]
+      summary: Remove um conglomerado (superadmin)
+      parameters:
+        - name: conglomerateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Removido }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/authorisation-servers/{authServerId}:
+    put:
+      tags: [admin]
+      summary: Atualiza uma authorisation server
+      parameters: [{ $ref: "#/components/parameters/authServerId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthorisationServerRequest" }
+      responses:
+        "200":
+          description: Atualizada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorisationServer" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [admin]
+      summary: Remove uma authorisation server (cascade nos api resources)
+      parameters: [{ $ref: "#/components/parameters/authServerId" }]
+      responses:
+        "204": { description: Removida }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/authorisation-servers/{authServerId}/api-resources:
+    post:
+      tags: [admin]
+      summary: Cria um api resource pra authorisation server
+      parameters: [{ $ref: "#/components/parameters/authServerId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiResourceRequest" }
+      responses:
+        "201":
+          description: Criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResource" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/api-resources/{apiResourceId}:
+    put:
+      tags: [admin]
+      summary: Atualiza um api resource
+      parameters: [{ $ref: "#/components/parameters/apiResourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiResourceRequest" }
+      responses:
+        "200":
+          description: Atualizado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResource" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [admin]
+      summary: Remove um api resource (cascade nos discovery endpoints)
+      parameters: [{ $ref: "#/components/parameters/apiResourceId" }]
+      responses:
+        "204": { description: Removido }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/api-resources/{apiResourceId}/discovery-endpoints:
+    post:
+      tags: [admin]
+      summary: Cria um discovery endpoint
+      parameters: [{ $ref: "#/components/parameters/apiResourceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [apiEndpoint]
+              properties:
+                apiEndpoint: { type: string, format: uri }
+      responses:
+        "201":
+          description: Criado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiDiscoveryEndpoint" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/discovery-endpoints/{endpointId}:
+    put:
+      tags: [admin]
+      summary: Atualiza um discovery endpoint
+      parameters: [{ $ref: "#/components/parameters/endpointId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [apiEndpoint]
+              properties:
+                apiEndpoint: { type: string, format: uri }
+      responses:
+        "200":
+          description: Atualizado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiDiscoveryEndpoint" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [admin]
+      summary: Remove um discovery endpoint
+      parameters: [{ $ref: "#/components/parameters/endpointId" }]
+      responses:
+        "204": { description: Removido }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Ver x-auth-model no topo deste arquivo.
+
+  parameters:
+    organisationId:
+      name: organisationId
+      in: path
+      required: true
+      description: UUID público (nunca o id interno do banco)
+      schema: { type: string, format: uuid }
+    institutionId:
+      name: institutionId
+      in: path
+      required: true
+      description: Mesmo valor que organisationId — UUID público da instituição
+      schema: { type: string, format: uuid }
+    authServerId:
+      name: authServerId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    apiResourceId:
+      name: apiResourceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    endpointId:
+      name: endpointId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: Parâmetro ou corpo inválido
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: Sem permissão (fora do escopo da própria instituição, ou role viewer tentando escrever)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: Recurso não encontrado
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    UnprocessableEntity:
+      description: Pré-requisito ausente
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    RateLimited:
+      description: Limite de tentativas excedido pra esta origem
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    WebauthnCredential:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, nullable: true, description: "Rótulo amigável (ex.: \"MacBook — Touch ID\")" }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time, nullable: true }
+
+    ErrorResponse:
+      type: object
+      properties:
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                description: Token estável em inglês (NOT_FOUND, INVALID_PARAMETER, etc.) — não traduzido.
+                example: NOT_FOUND
+              title:
+                type: string
+                description: Traduzido conforme Accept-Language (en padrão, pt-BR suportado).
+              detail:
+                type: string
+                description: Traduzido conforme Accept-Language.
+
+    Participant:
+      type: object
+      description: Shape usado por /participants — só instituições Active.
+      properties:
+        OrganisationId: { type: string, format: uuid }
+        Ispb: { type: string, nullable: true }
+        Status: { type: string, enum: [Active] }
+        OrganisationName: { type: string }
+        LegalEntityName: { type: string, nullable: true }
+        CountryOfRegistration: { type: string, nullable: true }
+        RegistrationNumber: { type: string, nullable: true }
+        RegistrationId: { type: string, nullable: true }
+        RegisteredName: { type: string, nullable: true }
+        AddressLine1: { type: string, nullable: true }
+        AddressLine2: { type: string, nullable: true }
+        City: { type: string, nullable: true }
+        Postcode: { type: string, nullable: true }
+        Country: { type: string, nullable: true }
+        ParentOrganisationReference: { type: string }
+        AuthorisationServers:
+          type: array
+          items: { $ref: "#/components/schemas/AuthorisationServer" }
+        JwksUri: { type: string, format: uri, nullable: true }
+
+    Organisation:
+      type: object
+      description: Shape "achatado" usado por /organisations e /admin/institutions.
+      properties:
+        OrganisationId: { type: string, format: uuid }
+        Ispb: { type: string, nullable: true }
+        OrganisationName: { type: string }
+        Status: { type: string, enum: [Active, Inactive, Withdrawn, Pending] }
+        LegalEntityName: { type: string, nullable: true }
+        CountryOfRegistration: { type: string, nullable: true }
+        CompanyRegister: { type: string, nullable: true }
+        RegistrationNumber: { type: string, nullable: true }
+        RegistrationId: { type: string, nullable: true }
+        RegisteredName: { type: string, nullable: true }
+        AddressLine1: { type: string, nullable: true }
+        AddressLine2: { type: string, nullable: true }
+        City: { type: string, nullable: true }
+        Postcode: { type: string, nullable: true }
+        Country: { type: string, nullable: true }
+        JwksUri: { type: string, format: uri, nullable: true }
+        RedirectUris:
+          type: array
+          items: { type: string, format: uri }
+        Roles:
+          type: array
+          items: { type: string }
+        ConglomerateId: { type: string, format: uuid, nullable: true }
+        ParentOrganisationReference: { type: string }
+
+    InstitutionRequest:
+      type: object
+      required: [organisationName]
+      properties:
+        organisationId:
+          type: string
+          format: uuid
+          description: "Opcional — informar preserva o UUID (ex.: migrando de outro Diretório). Ausente = gerado."
+        organisationName: { type: string }
+        ispb: { type: string }
+        status: { type: string, enum: [Active, Inactive, Withdrawn, Pending] }
+        legalEntityName: { type: string }
+        countryOfRegistration: { type: string }
+        companyRegister: { type: string }
+        registrationNumber: { type: string }
+        registrationId: { type: string }
+        registeredName: { type: string }
+        addressLine1: { type: string }
+        addressLine2: { type: string }
+        city: { type: string }
+        postcode: { type: string }
+        country: { type: string }
+        parentOrganisationReference: { type: string }
+        redirectUris: { type: array, items: { type: string } }
+        roles: { type: array, items: { type: string } }
+        jwksUri: { type: string, format: uri }
+        conglomerateId:
+          type: string
+          format: uuid
+          description: "Ausente = não altera o vínculo atual. String vazia desassocia."
+
+    Conglomerate:
+      type: object
+      properties:
+        conglomerateId: { type: string, format: uuid }
+        name: { type: string }
+        createdAt: { type: string, format: date-time, nullable: true }
+        updatedAt: { type: string, format: date-time, nullable: true }
+
+    ConglomerateDetail:
+      allOf:
+        - $ref: "#/components/schemas/Conglomerate"
+        - type: object
+          properties:
+            institutions:
+              type: array
+              items:
+                type: object
+                properties:
+                  organisationId: { type: string, format: uuid }
+                  organisationName: { type: string }
+                  status: { type: string }
+
+    DomainClaim:
+      type: object
+      description: >-
+        Domínio de capacidade que a instituição alega operar — texto
+        livre, cada ecossistema define a própria taxonomia (ex.:
+        "accounts-data", "payments-initiation").
+      properties:
+        id: { type: integer, format: int64 }
+        domain: { type: string }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        createdAt: { type: string, format: date-time, nullable: true }
+        revokedAt: { type: string, format: date-time, nullable: true }
+
+    AuthorityClaim:
+      type: object
+      description: >-
+        Função/papel que a instituição alega exercer dentro de um
+        DomainClaim (ex.: "initiator", "holder") — texto livre.
+      properties:
+        id: { type: integer, format: int64 }
+        function: { type: string }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        domainClaimId: { type: integer, format: int64, nullable: true }
+        softwareStatementId:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            Escopa o claim a um Software Statement específico (uma
+            aplicação/client registrado) em vez da instituição inteira.
+        createdAt: { type: string, format: date-time, nullable: true }
+        revokedAt: { type: string, format: date-time, nullable: true }
+
+    NotificationContact:
+      type: object
+      description: Destinatário de avisos operacionais — não loga, não tem senha.
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        email: { type: string, format: email }
+        createdAt: { type: string, format: date-time, nullable: true }
+
+    WebhookSubscription:
+      type: object
+      properties:
+        webhookId: { type: string, format: uuid }
+        targetUrl: { type: string, format: uri }
+        eventTypes:
+          type: array
+          items: { type: string, enum: [institution.activated, certificate.issued, certificate.revoked] }
+        status: { type: string, enum: [ACTIVE, DISABLED] }
+        createdAt: { type: string, format: date-time, nullable: true }
+
+    WebhookSubscriptionCreated:
+      allOf:
+        - $ref: "#/components/schemas/WebhookSubscription"
+        - type: object
+          properties:
+            secret:
+              type: string
+              description: >-
+                Show-once — usado pra assinar (HMAC-SHA256, header
+                X-Directory-Signature) cada entrega futura. Gravado em
+                texto puro no servidor (diferente de toda outra
+                credencial), porque é preciso pra assinar, não só
+                comparar.
+
+    AuthorisationServer:
+      type: object
+      properties:
+        AuthorisationServerId: { type: string, format: uuid }
+        OrganisationId: { type: string, format: uuid }
+        CustomerFriendlyName: { type: string }
+        CustomerFriendlyDescription: { type: string, nullable: true }
+        CustomerFriendlyLogoUri: { type: string, nullable: true }
+        DeveloperPortalUri: { type: string, nullable: true }
+        TermsOfServiceUri: { type: string, nullable: true }
+        Issuer: { type: string, nullable: true }
+        OpenIDDiscoveryDocument: { type: string, nullable: true }
+        PayloadSigningCertLocationUri: { type: string, nullable: true }
+        DcrRegistrationUri:
+          type: string
+          nullable: true
+          description: Endpoint de DCR (RFC 7591) — usado pela validação funcional.
+        Status: { type: string, enum: [Active, Inactive] }
+        SupportsCiba: { type: boolean }
+        SupportsDCR: { type: boolean }
+        SupportsRedirect: { type: boolean }
+        ApiResources:
+          type: array
+          items: { $ref: "#/components/schemas/ApiResource" }
+
+    AuthorisationServerRequest:
+      type: object
+      required: [customerFriendlyName]
+      properties:
+        customerFriendlyName: { type: string }
+        customerFriendlyDescription: { type: string }
+        customerFriendlyLogoUri: { type: string }
+        developerPortalUri: { type: string }
+        termsOfServiceUri: { type: string }
+        issuer: { type: string }
+        openIdDiscoveryDocument: { type: string }
+        payloadSigningCertLocationUri: { type: string }
+        dcrRegistrationUri: { type: string, format: uri }
+        status: { type: string, enum: [Active, Inactive], default: Active }
+        autoRegistrationSupported: { type: boolean }
+        supportsRedirect: { type: boolean }
+        supportsDcr: { type: boolean }
+        supportsCiba: { type: boolean }
+
+    ApiResource:
+      type: object
+      properties:
+        ApiResourceId: { type: string, format: uuid }
+        ApiVersion: { type: string }
+        ApiFamilyType:
+          type: string
+          description: Texto livre — vocabulário definido por quem administra o Diretório, não fixo no schema.
+        FamilyComplete: { type: boolean }
+        ApiCertificationUri: { type: string, nullable: true }
+        CertificationStatus:
+          type: string
+          enum: ["Awaiting Certification", Certified, Deprecated, Rejected, Self-Certified]
+        CertificationStartDate: { type: string, nullable: true }
+        CertificationExpirationDate: { type: string, nullable: true }
+        Status: { type: string, enum: [Active, Inactive] }
+        ApiDiscoveryEndpoints:
+          type: array
+          items: { $ref: "#/components/schemas/ApiDiscoveryEndpoint" }
+
+    ApiResourceRequest:
+      type: object
+      required: [apiFamilyType, apiVersion]
+      properties:
+        apiFamilyType: { type: string }
+        apiVersion: { type: string }
+        familyComplete: { type: boolean }
+        apiCertificationUri: { type: string }
+        certificationStatus:
+          type: string
+          enum: ["Awaiting Certification", Certified, Deprecated, Rejected, Self-Certified]
+          default: Self-Certified
+        certificationStartDate: { type: string }
+        certificationExpirationDate: { type: string }
+        status: { type: string, enum: [Active, Inactive], default: Active }
+
+    ApiDiscoveryEndpoint:
+      type: object
+      properties:
+        ApiDiscoveryId: { type: string, format: uuid }
+        ApiEndpoint: { type: string, format: uri }
+
+    Certificate:
+      type: object
+      properties:
+        SerialNumber: { type: string }
+        SubjectDN: { type: string }
+        Status: { type: string, enum: [ACTIVE, REVOKED] }
+        Origin:
+          type: string
+          enum: [directory_ca, uploaded]
+          description: >-
+            directory_ca = emitido pela CA do próprio Directory (a
+            resposta de emissão inclui a chave privada, show-once);
+            uploaded = certificado real, emitido por uma CA externa,
+            só registrado aqui (nenhuma chave privada envolvida).
+        Purpose:
+          type: string
+          enum: [transport, signing]
+          description: >-
+            transport = mTLS (autentica o client nas chamadas HTTP);
+            signing = assina payloads/JWS. Mesma distinção que
+            QWAC/QSeal fazem no UK Open Banking.
+        IssuedAt: { type: string, format: date-time, nullable: true }
+        RevokedAt: { type: string, format: date-time, nullable: true }
+
+    SoftwareStatement:
+      type: object
+      properties:
+        Id: { type: integer, format: int64 }
+        Jti: { type: string }
+        IssuedAt: { type: string, format: date-time, nullable: true }
+        ExpiresAt: { type: string, format: date-time, nullable: true }
+        Expired: { type: boolean }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, viewer, technical_primary, technical_secondary] }

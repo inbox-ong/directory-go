@@ -1,0 +1,2 @@
+ALTER TABLE institutions DROP COLUMN service_credential_cert_thumbprint_sha256;
+ALTER TABLE user_sessions DROP COLUMN bound_cert_thumbprint_sha256;

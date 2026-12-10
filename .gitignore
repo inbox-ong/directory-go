@@ -1,0 +1,7 @@
+.env
+/out/
+*.log
+
+# Runtime signing keys are transferred securely, never committed.
+data/
+.DS_Store
