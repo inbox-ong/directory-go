@@ -62,7 +62,7 @@ func (s *Server) handleIssueCertificate(w http.ResponseWriter, r *http.Request) 
 		Purpose string `json:"purpose"`
 	}
 	raw, _ := io.ReadAll(r.Body)
-	r.Body.Close()
+	_ = r.Body.Close()
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
 			writeError(w, r, http.StatusBadRequest, "INVALID_BODY", i18n.MsgMalformedJSON, err.Error())

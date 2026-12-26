@@ -1,4 +1,5 @@
-FROM golang:1.26.12-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
+ARG TARGETARCH
 
 WORKDIR /src
 
@@ -9,7 +10,7 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/directory ./cmd/directory
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/directory ./cmd/directory
 
 FROM alpine:3.24.4
 

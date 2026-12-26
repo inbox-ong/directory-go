@@ -55,7 +55,7 @@ func TestInMemoryLimiter_CleanupRemovesStaleEntries(t *testing.T) {
 func TestRedisLimiter_AllowsUpToLimitThenBlocks(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	limiter := newRedisLimiter(client, "register", 2)
 	ctx := context.Background()
@@ -67,7 +67,7 @@ func TestRedisLimiter_AllowsUpToLimitThenBlocks(t *testing.T) {
 
 func TestRedisLimiter_FailsOpenWhenRedisUnreachable(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	limiter := newRedisLimiter(client, "register", 1)
 	assert.True(t, limiter.Allow(context.Background(), "anything"), "com Redis inalcançável, deveria falhar aberto (não bloquear login/registro)")

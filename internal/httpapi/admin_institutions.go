@@ -343,7 +343,7 @@ func (s *Server) handleDeleteInstitution(w http.ResponseWriter, r *http.Request)
 // ---- Helpers compartilhados pelos handlers admin ----
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		writeError(w, r, http.StatusBadRequest, "INVALID_BODY", i18n.MsgMalformedJSON, err.Error())
 		return false

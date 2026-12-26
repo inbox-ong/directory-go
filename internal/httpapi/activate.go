@@ -184,7 +184,7 @@ func (s *Server) checkDCR(ctx context.Context, inst domain.Institution, dcrURL s
 		result.Detail = fmt.Sprintf("Não consegui conectar em %s: %v", dcrURL, err)
 		return result
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, validationMaxBodyBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -228,7 +228,7 @@ func (s *Server) checkJWKS(ctx context.Context, jwksURI string) validationCheckR
 		result.Detail = fmt.Sprintf("Não consegui conectar em %s: %v", jwksURI, err)
 		return result
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, validationMaxBodyBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

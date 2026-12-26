@@ -73,13 +73,13 @@ func (s *SMTPSender) sendTLS(addr string, auth smtp.Auth, to string, body []byte
 	if err != nil {
 		return fmt.Errorf("conectando via TLS: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	client, err := smtp.NewClient(conn, s.host)
 	if err != nil {
 		return fmt.Errorf("iniciando cliente SMTP: %w", err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.Auth(auth); err != nil {
 		return fmt.Errorf("autenticando: %w", err)

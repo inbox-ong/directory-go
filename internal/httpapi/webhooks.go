@@ -83,7 +83,7 @@ func (s *Server) deliverWebhook(targetURL, secret, webhookID string, body []byte
 		s.log.Error("entregando webhook", "webhookId", webhookID, "target", targetURL, "error", err)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 {
 		s.log.Error("webhook recusado pelo destino", "webhookId", webhookID, "target", targetURL, "status", resp.StatusCode)
